@@ -21,11 +21,14 @@ undo:
 ## Usage
 
 ```bash
-./mw on       # start; asks for your password. Keeps running across restarts.
-./mw status   # on or off, and since when
-./mw report   # findings so far; keeps running
-./mw off      # final report, then stops and removes everything
+./start.sh    # start; asks for your password. Keeps running across restarts.
+./status.sh   # on or off, and since when
+./report.sh   # findings so far; keeps running
+./stop.sh     # final report, then stops and removes everything
 ```
+
+Each one is a shortcut for `./mw on|status|report|off`. They work from any
+directory, so you can bind them to aliases or launchers.
 
 Leave it on for at least a day if you can. Use the Mac normally and leave it
 idle for stretches, because some miners only start when you're away. A few
@@ -52,21 +55,22 @@ up the changes.
 
 | File | What it does |
 |---|---|
+| `start.sh` `stop.sh` `report.sh` `status.sh` | Shortcuts for the `mw` commands. |
 | `mw` | The on/off/status/report switch. |
-| `dsync` | Takes one sample. Run by launchd while monitoring is on. |
-| `report.sh` | Reads the collected data and prints the findings. |
+| `lib/dsync` | Takes one sample. Run by launchd while monitoring is on. |
+| `lib/report.sh` | Reads the collected data and prints the findings. |
 
 Logs are capped at 50 MB each, with one old copy kept.
 
 ## Testing without root
 
-`dsync` and `report.sh` work as a normal user when `DSYNC_DIR` is set.
+`lib/dsync` and `lib/report.sh` work as a normal user when `DSYNC_DIR` is set.
 Accounting is skipped in that case.
 
 ```bash
 export DSYNC_DIR=/tmp/mw-test
-./dsync; sleep 30; ./dsync
-./report.sh
+lib/dsync; sleep 30; lib/dsync
+lib/report.sh
 ```
 
 `DSYNC_LASTCOMM_TEXT=<file>` makes the report read `lastcomm`-style text

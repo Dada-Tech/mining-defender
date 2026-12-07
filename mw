@@ -18,10 +18,20 @@ is_on() { [ -f "$PLIST" ]; }
 
 cmd="${1:-status}"
 case "$cmd" in
-    on|off|report) if [ "$(id -u)" -ne 0 ]; then exec sudo "$0" "$@"; fi ;;
+    on|off|report) ;;
     status) ;;
     *) usage ;;
 esac
+
+# Answer "already on/off" without asking for a password.
+if [ "$(id -u)" -ne 0 ]; then
+    case "$cmd" in
+        on)     if is_on; then echo "Already on."; exit 0; fi ;;
+        off)    if ! is_on; then echo "Already off."; exit 0; fi ;;
+        report) if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi ;;
+    esac
+    [ "$cmd" = status ] || exec sudo "$0" "$@"
+fi
 
 write_plist() {
     cat > "$1" <<EOF
@@ -75,7 +85,7 @@ on)
     # only by root, or another program could swap them and gain root.
     rm -rf "$DIR"
     install -d -o root -g wheel -m 755 "$DIR"
-    install -o root -g wheel -m 755 "$SRC/dsync" "$SRC/report.sh" "$DIR/"
+    install -o root -g wheel -m 755 "$SRC/lib/dsync" "$SRC/lib/report.sh" "$DIR/"
     for d in /Users/*/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons; do
         for f in "$d"/*; do [ -e "$f" ] && echo "$f"; done
     done > "$DIR/launch-baseline.txt"
@@ -88,19 +98,19 @@ on)
     echo
     echo "Use your Mac normally, leave it idle sometimes, and open Activity Monitor"
     echo "for 2-3 minutes a few times. Then:"
-    echo "  ./mw report   findings so far"
-    echo "  ./mw off      final report and switch off"
+    echo "  ./report.sh   findings so far"
+    echo "  ./stop.sh     final report and switch off"
     ;;
 status)
     if is_on; then
         echo "ON since $(cat "$DIR/started" 2>/dev/null || echo '?')."
-        echo "Run './mw report' for findings, './mw off' to stop."
+        echo "Run ./report.sh for findings, ./stop.sh to stop."
     else
-        echo "OFF. Run './mw on' to start."
+        echo "OFF. Run ./start.sh to start."
     fi
     ;;
 report)
-    if ! is_on; then echo "miner-watch is off. Run './mw on' first."; exit 1; fi
+    if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi
     save_report
     ;;
 off)
