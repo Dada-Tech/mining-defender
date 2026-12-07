@@ -24,6 +24,11 @@ undo:
 - **Known miner or emulator names**: XMRig and friends, and `qemu-system`
   running outside an app, which is how the "Bird Miner" in pirated Ableton
   Live hid.
+- **Miner code inside programs**, which catches renamed miners: the program
+  files of the heaviest processes are searched for text a miner needs to
+  work (`stratum+tcp://`, `RandomX`, `cryptonight`, `--donate-level`, …).
+  Running processes' command lines are checked for pool addresses and miner
+  options; only the matched term is reported, never the full command line.
 - **Connections to common mining-pool ports** (3333, 4444, 5555, 14444, …).
 - **Processes in odd places**: temp folders, `/Users/Shared`, hidden folders,
   or executables that have been deleted from disk.

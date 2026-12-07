@@ -156,6 +156,40 @@ else
 fi
 
 echo
+echo "--- Miner code inside programs (catches renamed miners) ---"
+# A renamed miner still contains the text it needs to work: the pool
+# protocol (stratum), mining algorithms, and its own option names.
+CODE_RE='stratum[+](tcp|ssl|tls)://|randomx|cryptonight|donate-level|xmrig'
+ARGS_RE='stratum[+](tcp|ssl|tls)://|--donate-level|--cpu-max-threads-hint|--algo[= ](rx|cn)/|--coin[= ]monero'
+code_hits=$(
+    # 1) The program files of the 40 heaviest processes (skipping protected
+    #    system files and anything over 200 MB).
+    sort -t$'\t' -k1,1nr "$TMP/procs" | awk -F'\t' -v sys="$SYSTEM_RE" '$1 >= 30 && $4 ~ /^\// && $4 !~ sys { print $4 }' \
+        | head -40 | while IFS= read -r p; do
+        [ -f "$p" ] || continue
+        [ "$(stat -f %z "$p" 2>/dev/null || echo 0)" -le 209715200 ] || continue
+        terms=$(LC_ALL=C grep -a -o -i -E "$CODE_RE" "$p" 2>/dev/null | tr 'A-Z' 'a-z' | sort -u | paste -sd ',' - | sed 's/,/, /g')
+        [ -n "$terms" ] && printf '%s\tprogram contains: %s\n' "$p" "$terms"
+    done
+    # 2) The command lines of processes running right now. Only the matched
+    #    term is shown, never the full command line (it may hold secrets).
+    ps -axww -o pid=,args= 2>/dev/null > "$TMP/args"
+    LC_ALL=C awk -v re="$ARGS_RE" '{
+        line = tolower($0)
+        if (match(line, re)) {
+            prog = $2; sub(/^.*\//, "", prog)
+            printf "%s (pid %s)\tstarted with miner options: %s\n", prog, $1, substr(line, RSTART, RLENGTH)
+        }
+    }' "$TMP/args"
+)
+if [ -z "$code_hits" ]; then
+    echo "Nothing found."
+else
+    echo "$code_hits" | while IFS=$'\t' read -r p why; do printf "  !! %s\n     %s\n" "$p" "$why"; done
+    flags=$((flags + $(echo "$code_hits" | wc -l)))
+fi
+
+echo
 echo "--- Heavy processes in unusual places or deleted from disk ---"
 odd=0
 while IFS=$'\t' read -r t u w p; do
