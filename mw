@@ -87,13 +87,13 @@ on)
     rm -rf "$DIR"
     install -d -o root -g wheel -m 755 "$DIR"
     install -o root -g wheel -m 755 "$SRC/lib/dsync" "$SRC/lib/report.sh" "$DIR/"
-    for d in /Users/*/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons; do
-        for f in "$d"/*; do [ -e "$f" ] && echo "$f"; done
-    done > "$DIR/launch-baseline.txt"
     date '+%a %d %b %H:%M' > "$DIR/started"
     chmod 644 "$DIR/started"
     write_plist "$PLIST"
     chown root:wheel "$PLIST"; chmod 644 "$PLIST"
+    for d in /Users/*/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons; do
+        for f in "$d"/*; do [ -e "$f" ] && echo "$f"; done
+    done > "$DIR/launch-baseline.txt"
     launchctl bootstrap system "$PLIST" || { rm -f "$PLIST"; echo "Failed to start."; exit 1; }
     echo "miner-watch is ON. It samples every ${INTERVAL}s, including after restarts."
     echo
