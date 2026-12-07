@@ -13,24 +13,48 @@ fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 cat "$LOG.1" "$LOG" 2>/dev/null > "$TMP/all"
-: > "$TMP/procs"; : > "$TMP/net"
+: > "$TMP/procs"; : > "$TMP/net"; : > "$TMP/idle"; : > "$TMP/spawn"; : > "$TMP/orphans"
 
 awk -F'\t' -v out="$TMP" '
-$1 == "S" { n++; if ($3) wt += $4; else ut += $4; if (!first) first = $2; last = $2 }
-$1 == "P" { tot[$6] += $5; if ($3) w[$6] += $5; else u[$6] += $5 }
+$1 == "S" {
+    n++; if ($3) wt += $4; else ut += $4; if (!first) first = $2; last = $2
+    known = ($5 != ""); away = $5 + 0          # older samples have no idle field
+    if (known) { if (away) it += $4; else at += $4 }
+}
+$1 == "P" {
+    tot[$6] += $5; if ($3) w[$6] += $5; else u[$6] += $5
+    if (known) { if (away) iu[$6] += $5; else au[$6] += $5 }
+    if ($7 != "") { sp[$6 "\t" $8] += $5; if ($7 == 1) orph[$6] += $5 }
+}
 $1 == "N" {
     k = $5 " (pid " $4 ") -> " $6
     if (!(k in nf)) nf[k] = $2
     nl[k] = $2; nc[k]++
 }
 END {
-    printf "%d\t%d\t%d\t%d\t%d\n", n, ut, wt, first, last > (out "/meta")
-    for (p in tot)
+    printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\n", n, ut, wt, first, last, it, at > (out "/meta")
+    for (p in tot) {
         printf "%.0f\t%.1f\t%.1f\t%s\n", tot[p], (ut ? 100*u[p]/ut : 0), (wt ? 100*w[p]/wt : -1), p > (out "/procs")
+        if ((p in iu) || (p in au))
+            printf "%.0f\t%.1f\t%.1f\t%s\n", tot[p], (it ? 100*iu[p]/it : 0), (at ? 100*au[p]/at : 0), p > (out "/idle")
+    }
+    for (k in sp) printf "%.0f\t%s\n", sp[k], k > (out "/spawn")
+    for (p in orph) printf "%.0f\t%s\n", orph[p], p > (out "/orphans")
     for (k in nc) printf "%d\t%d\t%d\t%s\n", nc[k], nf[k], nl[k], k > (out "/net")
 }' "$TMP/all"
 
-IFS=$'\t' read -r n ut wt first last < "$TMP/meta"
+# Kernel accounting records of every process that exited.
+if [ -n "${DSYNC_LASTCOMM_TEXT:-}" ]; then
+    cat "$DSYNC_LASTCOMM_TEXT"
+else
+    for f in "$DIR/acct.1" "$DIR/acct"; do [ -s "$f" ] && lastcomm -f "$f"; done
+fi 2>/dev/null > "$TMP/lastcomm"
+
+# Paths protected by System Integrity Protection: nothing (not even root)
+# can modify these, so they're left out of the behaviour checks.
+SYSTEM_RE='^/(System|bin|sbin)/|^/usr/(bin|sbin|lib|libexec|share)/'
+
+IFS=$'\t' read -r n ut wt first last it at < "$TMP/meta"
 dur() { printf "%dh %02dm" $(($1 / 3600)) $(($1 % 3600 / 60)); }
 cpu() { printf "%dh%02dm" $(($1 / 3600)) $(($1 % 3600 / 60)); }
 flags=0
@@ -70,6 +94,68 @@ else
 fi
 
 echo
+echo "--- Busy only while you're away (no keyboard/mouse for 2+ min) ---"
+if [ "${it:-0}" -lt 300 ] || [ "${at:-0}" -lt 300 ]; then
+    echo "Not enough data yet: needs 5+ min of you away and 5+ min of you using the Mac"
+    echo "(so far: away $(dur "${it:-0}"), using it $(dur "${at:-0}"))."
+else
+    hits=$(awk -F'\t' -v sys="$SYSTEM_RE" '$2 >= 50 && $3 < $2 * 0.2 && $4 !~ sys' "$TMP/idle" | sort -t$'\t' -k2,2nr)
+    if [ -z "$hits" ]; then
+        echo "Nothing found."
+    else
+        echo "$hits" | while IFS=$'\t' read -r t i a p; do
+            printf "  !! %s\n     %s%% of a core while you were away, %s%% while you were using the Mac\n" "$p" "$i" "$a"
+        done
+        flags=$((flags + $(echo "$hits" | wc -l)))
+    fi
+    echo "  (macOS's own idle-time maintenance is left out: it can't be modified.)"
+fi
+
+echo
+echo "--- Programs started by an app but living outside it ---"
+# e.g. "Final Cut Pro.app" launching a program stored in ~/Library. Skips
+# children inside their own .app bundle and protected system tools.
+awk -F'\t' -v sys="$SYSTEM_RE" '
+$1 >= 60 && $3 ~ /\.app\// && $2 !~ sys && $2 !~ /\.app\// {
+    root = substr($3, 1, index($3, ".app/") + 3)
+    if (index($2, root "/") != 1) {
+        app = root; sub(/^.*\//, "", app)
+        printf "%s\t%s\t%s\n", $1, $2, app
+    }
+}' "$TMP/spawn" | sort -t$'\t' -k1,1nr > "$TMP/spawned"
+awk -F'\t' '$1 >= 60 && $2 ~ /^\/Users\// && $2 !~ /\.app\//' "$TMP/orphans" | sort -t$'\t' -k1,1nr > "$TMP/detached"
+if [ ! -s "$TMP/spawned" ] && [ ! -s "$TMP/detached" ]; then
+    echo "Nothing found."
+else
+    while IFS=$'\t' read -r t p app; do
+        printf "  ?? %s\n     started by %s, %s CPU total\n" "$p" "$app" "$(cpu "$t")"
+    done < "$TMP/spawned"
+    while IFS=$'\t' read -r t p; do
+        printf "  ?? %s\n     running on its own from your home folder, %s CPU total\n" "$p" "$(cpu "$t")"
+    done < "$TMP/detached"
+    echo "  (Plugins and dev tools do this legitimately. A name you don't recognise,"
+    echo "   started by an app that shouldn't need it, is the pirated-app pattern.)"
+fi
+
+echo
+echo "--- Known miner or emulator names ---"
+MINER_RE='^(xmrig|xmr-stak|minerd|cpuminer|ccminer|cgminer|bfgminer|ethminer|nbminer|lolminer|t-rex|phoenixmin|gminer|teamredmi|nanominer|srbminer)'
+names=$( {
+    awk -F'\t' -v re="$MINER_RE" '{ b = $4; sub(/^.*\//, "", b); b = tolower(b)
+        if (b ~ re) print $4 "\tminer program, " $1 "s CPU"
+        else if (b ~ /^qemu-system/ && $4 !~ /^\/Applications\/[^\/]+\.app\//)
+            print $4 "\temulator running outside an app (how Bird Miner hid), " $1 "s CPU" }' "$TMP/procs"
+    awk -v re="$MINER_RE" '{ c = tolower(substr($0, 1, 10)); sub(/ +$/, "", c)
+        if (c ~ re && !(c in seen)) { seen[c] = 1; print c "\tminer program (seen exiting in accounting)" } }' "$TMP/lastcomm"
+} )
+if [ -z "$names" ]; then
+    echo "Nothing found."
+else
+    echo "$names" | while IFS=$'\t' read -r p why; do printf "  !! %s\n     %s\n" "$p" "$why"; done
+    flags=$((flags + $(echo "$names" | wc -l)))
+fi
+
+echo
 echo "--- Heavy processes in unusual places or deleted from disk ---"
 odd=0
 while IFS=$'\t' read -r t u w p; do
@@ -77,6 +163,11 @@ while IFS=$'\t' read -r t u w p; do
     reason=""
     case "$p" in
         /tmp/*|/private/tmp/*|/var/folders/*|/private/var/folders/*|/Users/Shared/*) reason="runs from a temp/shared folder" ;;
+        # Well-known developer-tool folders: normal to run from. (Anything
+        # hiding here is still caught by the behaviour checks above.)
+        /Users/*/.vscode/*|/Users/*/.cursor/*|/Users/*/.nvm/*|/Users/*/.cargo/*|/Users/*/.rustup/*|\
+        /Users/*/.npm/*|/Users/*/.bun/*|/Users/*/.deno/*|/Users/*/.pyenv/*|/Users/*/.rbenv/*|\
+        /Users/*/.docker/*|/Users/*/.orbstack/*|/Users/*/.claude/*) ;;
         */.*/*) reason="runs from a hidden folder" ;;
     esac
     if [ -z "$reason" ] && [ "${p#/}" != "$p" ] && [ ! -e "$p" ]; then
@@ -104,11 +195,6 @@ fi
 
 echo
 echo "--- Exited processes (kernel accounting: catches short-lived ones too) ---"
-if [ -n "${DSYNC_LASTCOMM_TEXT:-}" ]; then
-    cat "$DSYNC_LASTCOMM_TEXT"
-else
-    for f in "$DIR/acct.1" "$DIR/acct"; do [ -s "$f" ] && lastcomm -f "$f"; done
-fi 2>/dev/null > "$TMP/lastcomm"
 if [ ! -s "$TMP/lastcomm" ]; then
     echo "No accounting data yet."
 else

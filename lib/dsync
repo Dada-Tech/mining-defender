@@ -1,8 +1,9 @@
 #!/bin/bash
 # dsync: takes one sample. launchd runs it every 30s while mw is on.
-# Records which processes used CPU since the last sample, whether a
-# monitoring tool (Activity Monitor, top, ...) was open at that moment,
-# and any connections to ports commonly used by crypto-mining pools.
+# Records which processes used CPU since the last sample (and which process
+# started each one), whether a monitoring tool (Activity Monitor, top, ...)
+# was open, whether the user was idle, and any connections to ports
+# commonly used by crypto-mining pools.
 # Read the results with report.sh.
 
 DIR="${DSYNC_DIR:?set DSYNC_DIR (mw does this)}"
@@ -37,11 +38,16 @@ for name in "Activity Monitor" top htop btop "iStat Menus" iStatistica Stats Men
     if pgrep -x "$name" >/dev/null 2>&1; then mon=1; break; fi
 done
 
+# Is the user away? (no keyboard/mouse input for 2+ minutes)
+idle_secs=$(ioreg -c IOHIDSystem -d 4 2>/dev/null | awk '/HIDIdleTime/ {print int($NF / 1000000000); exit}')
+idle=0
+if [ "${idle_secs:-0}" -ge 120 ]; then idle=1; fi
+
 # CPU time used per process since the previous sample.
-# Lines written:  S <ts> <watched> <interval>
-#                 P <ts> <watched> <pid> <cpu-seconds> <path>
-ps -axww -o pid=,time=,comm= 2>/dev/null | awk \
-    -v now="$now" -v mon="$mon" -v min="$MIN_CPU" -v gap="$MAX_GAP" \
+# Lines written:  S <ts> <watched> <interval> <idle>
+#                 P <ts> <watched> <pid> <cpu-seconds> <path> <ppid> <parent-path>
+ps -axww -o pid=,ppid=,time=,comm= 2>/dev/null | awk \
+    -v now="$now" -v mon="$mon" -v idle="$idle" -v min="$MIN_CPU" -v gap="$MAX_GAP" \
     -v state="$STATE" -v newstate="$STATE.tmp" '
 function secs(t,   d, a, n, x) {
     d = 0
@@ -61,19 +67,26 @@ BEGIN {
     close(state)
     interval = now - last
     logit = (last > 0 && interval > 0 && interval <= gap)
-    if (logit) printf "S\t%d\t%d\t%d\n", now, mon, interval
+    if (logit) printf "S\t%d\t%d\t%d\t%d\n", now, mon, interval, idle
     printf "T\t%d\n", now > newstate
 }
 {
-    pid = $1
-    cpu = secs($2)
-    path = $0
-    sub(/^[ \t]*[0-9]+[ \t]+[^ \t]+[ \t]+/, "", path)
-    printf "%s\t%.2f\t%s\n", pid, cpu, path > newstate
-    if (!logit) next
-    key = pid "\t" path
-    d = (key in prev) ? cpu - prev[key] : cpu
-    if (d >= min) printf "P\t%d\t%d\t%s\t%.2f\t%s\n", now, mon, pid, d, path
+    n++
+    pid[n] = $1; ppid[n] = $2; cpu[n] = secs($3)
+    p = $0
+    sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]+[^ \t]+[ \t]+/, "", p)
+    path[n] = p
+    pathOf[$1] = p
+    printf "%s\t%.2f\t%s\n", $1, cpu[n], p > newstate
+}
+END {
+    if (!logit) exit
+    for (i = 1; i <= n; i++) {
+        key = pid[i] "\t" path[i]
+        d = (key in prev) ? cpu[i] - prev[key] : cpu[i]
+        if (d >= min)
+            printf "P\t%d\t%d\t%s\t%.2f\t%s\t%s\t%s\n", now, mon, pid[i], d, path[i], ppid[i], pathOf[ppid[i]]
+    }
 }' >> "$LOG"
 mv -f "$STATE.tmp" "$STATE" 2>/dev/null
 

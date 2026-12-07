@@ -13,6 +13,17 @@ undo:
 - **Kernel process accounting** (`accton`): the kernel records every process
   that exits, with its CPU time, so short-lived processes that start and finish
   between two samples are caught too.
+- **Busy only while you're away**: it records whether you've touched the
+  keyboard or mouse in the last 2 minutes. Miners in pirated apps often wait
+  until you're idle. macOS's own idle-time maintenance is left out (System
+  Integrity Protection means it can't be modified).
+- **Programs started by an app but living outside it**, e.g. a
+  `Final Cut Pro.app` launching something stored in `~/Library`. This was the
+  pattern in the 2023 pirated Final Cut Pro, Logic Pro and Photoshop miners.
+  It also lists processes running on their own from your home folder.
+- **Known miner or emulator names**: XMRig and friends, and `qemu-system`
+  running outside an app, which is how the "Bird Miner" in pirated Ableton
+  Live hid.
 - **Connections to common mining-pool ports** (3333, 4444, 5555, 14444, …).
 - **Processes in odd places**: temp folders, `/Users/Shared`, hidden folders,
   or executables that have been deleted from disk.
