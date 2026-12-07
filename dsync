@@ -1,0 +1,99 @@
+#!/bin/bash
+# dsync: lightweight background sampler, run every 30s by launchd.
+# Records which processes used CPU since the last sample, whether a
+# monitoring tool (Activity Monitor, top, ...) was open at that moment,
+# and any connections to ports commonly used by crypto-mining pools.
+# Read the results with report.sh.
+
+DIR="${DSYNC_DIR:-/Library/Application Support/com.local.dsync}"
+LOG="$DIR/samples.log"
+STATE="$DIR/last.state"
+ACCT="$DIR/acct"                  # kernel process-accounting file (root only)
+MAX_BYTES=$((50 * 1024 * 1024))   # rotate logs past 50 MB (one old copy kept)
+MIN_CPU=0.5                       # skip processes that used less CPU than this (seconds) per sample
+MAX_GAP=180                       # longer gap = Mac was asleep: reset without logging
+
+umask 077
+mkdir -p "$DIR" || exit 1
+now=$(date +%s)
+
+# Kernel process accounting: the kernel appends a record (name, user, CPU
+# time, start, duration) every time ANY process exits, so even processes
+# that live for a second between two samples are captured. It stays on
+# until reboot; this re-enables it if it isn't writing (e.g. after boot).
+if [ "$(id -u)" -eq 0 ]; then
+    asize=$(stat -f %z "$ACCT" 2>/dev/null || echo 0)
+    if [ "$asize" -gt "$MAX_BYTES" ]; then
+        mv -f "$ACCT" "$ACCT.1"
+        : > "$ACCT"; accton "$ACCT" 2>/dev/null
+    elif [ ! -f "$ACCT" ] || [ $((now - $(stat -f %m "$ACCT"))) -gt 90 ]; then
+        touch "$ACCT"; accton "$ACCT" 2>/dev/null
+    fi
+fi
+
+# Is a monitoring tool open right now?
+mon=0
+for name in "Activity Monitor" top htop btop "iStat Menus" iStatistica Stats MenuMeters; do
+    if pgrep -x "$name" >/dev/null 2>&1; then mon=1; break; fi
+done
+
+# CPU time used per process since the previous sample.
+# Lines written:  S <ts> <watched> <interval>
+#                 P <ts> <watched> <pid> <cpu-seconds> <path>
+ps -axww -o pid=,time=,comm= 2>/dev/null | awk \
+    -v now="$now" -v mon="$mon" -v min="$MIN_CPU" -v gap="$MAX_GAP" \
+    -v state="$STATE" -v newstate="$STATE.tmp" '
+function secs(t,   d, a, n, x) {
+    d = 0
+    if (index(t, "-")) { split(t, x, "-"); d = x[1]; t = x[2] }
+    n = split(t, a, ":")
+    if (n == 3) return d*86400 + a[1]*3600 + a[2]*60 + a[3]
+    if (n == 2) return d*86400 + a[1]*60 + a[2]
+    return d*86400 + t
+}
+BEGIN {
+    last = 0
+    while ((getline line < state) > 0) {
+        split(line, f, "\t")
+        if (f[1] == "T") last = f[2]
+        else prev[f[1] "\t" f[3]] = f[2]
+    }
+    close(state)
+    interval = now - last
+    logit = (last > 0 && interval > 0 && interval <= gap)
+    if (logit) printf "S\t%d\t%d\t%d\n", now, mon, interval
+    printf "T\t%d\n", now > newstate
+}
+{
+    pid = $1
+    cpu = secs($2)
+    path = $0
+    sub(/^[ \t]*[0-9]+[ \t]+[^ \t]+[ \t]+/, "", path)
+    printf "%s\t%.2f\t%s\n", pid, cpu, path > newstate
+    if (!logit) next
+    key = pid "\t" path
+    d = (key in prev) ? cpu - prev[key] : cpu
+    if (d >= min) printf "P\t%d\t%d\t%s\t%.2f\t%s\n", now, mon, pid, d, path
+}' >> "$LOG"
+mv -f "$STATE.tmp" "$STATE" 2>/dev/null
+
+# Connections to common mining-pool ports.
+# Lines written:  N <ts> <watched> <pid> <command> <remote>
+# (Running as root, lsof sees every user's processes.)
+lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | awk -v now="$now" -v mon="$mon" '
+BEGIN {
+    split("3333 3334 3357 4444 5555 5556 5588 6666 7777 8888 9999 10128 10343 14433 14444 17777 20580 45560 45700", p, " ")
+    for (i in p) bad[p[i]] = 1
+}
+NR > 1 {
+    for (i = NF; i > 0; i--) if (index($i, "->")) break
+    if (i == 0) next
+    split($i, a, "->")
+    n = split(a[2], b, ":")
+    if (b[n] in bad) printf "N\t%d\t%d\t%s\t%s\t%s\n", now, mon, $2, $1, a[2]
+}' >> "$LOG"
+
+# Keep the log from growing without limit.
+size=$(stat -f %z "$LOG" 2>/dev/null || echo 0)
+if [ "$size" -gt "$MAX_BYTES" ]; then mv -f "$LOG" "$LOG.1"; fi
+exit 0
