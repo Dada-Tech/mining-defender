@@ -1,0 +1,117 @@
+#!/bin/bash
+# miner-watch: background monitoring you switch on and off.
+#
+#   ./mw on       start monitoring (runs every 30s, survives restarts)
+#   ./mw status   is it on, and since when
+#   ./mw report   show findings so far (keeps running)
+#   ./mw off      final report, then stop and remove everything
+set -uo pipefail
+
+LABEL="com.local.minerwatch"
+DIR="/Library/Application Support/$LABEL"
+PLIST="/Library/LaunchDaemons/$LABEL.plist"
+SRC="$(cd "$(dirname "$0")" && pwd)"
+INTERVAL=30
+
+usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+is_on() { [ -f "$PLIST" ]; }
+
+cmd="${1:-status}"
+case "$cmd" in
+    on|off|report) if [ "$(id -u)" -ne 0 ]; then exec sudo "$0" "$@"; fi ;;
+    status) ;;
+    *) usage ;;
+esac
+
+write_plist() {
+    cat > "$1" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/bin/bash</string>
+        <string>$DIR/dsync</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>DSYNC_DIR</key>
+        <string>$DIR</string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>$INTERVAL</integer>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>Nice</key>
+    <integer>10</integer>
+    <key>LowPriorityIO</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/dev/null</string>
+    <key>StandardErrorPath</key>
+    <string>/dev/null</string>
+</dict>
+</plist>
+EOF
+}
+
+save_report() {
+    local owner="${SUDO_USER:-$(id -un)}" out
+    mkdir -p "$SRC/results"
+    out="$SRC/results/report-$(date +%Y%m%d-%H%M).txt"
+    DSYNC_DIR="$DIR" "$DIR/report.sh" | tee "$out"
+    chown -R "$owner" "$SRC/results" 2>/dev/null
+    echo
+    echo "Saved to: $out"
+}
+
+case "$cmd" in
+on)
+    if is_on; then echo "Already on (since $(cat "$DIR/started" 2>/dev/null))."; exit 0; fi
+    # Root runs these copies, so they must be owned by root and writable
+    # only by root, or another program could swap them and gain root.
+    rm -rf "$DIR"
+    install -d -o root -g wheel -m 755 "$DIR"
+    install -o root -g wheel -m 755 "$SRC/dsync" "$SRC/report.sh" "$DIR/"
+    for d in /Users/*/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons; do
+        for f in "$d"/*; do [ -e "$f" ] && echo "$f"; done
+    done > "$DIR/launch-baseline.txt"
+    date '+%a %d %b %H:%M' > "$DIR/started"
+    chmod 644 "$DIR/started"
+    write_plist "$PLIST"
+    chown root:wheel "$PLIST"; chmod 644 "$PLIST"
+    launchctl bootstrap system "$PLIST" || { rm -f "$PLIST"; echo "Failed to start."; exit 1; }
+    echo "miner-watch is ON. It samples every ${INTERVAL}s, including after restarts."
+    echo
+    echo "Use your Mac normally, leave it idle sometimes, and open Activity Monitor"
+    echo "for 2-3 minutes a few times. Then:"
+    echo "  ./mw report   findings so far"
+    echo "  ./mw off      final report and switch off"
+    ;;
+status)
+    if is_on; then
+        echo "ON since $(cat "$DIR/started" 2>/dev/null || echo '?')."
+        echo "Run './mw report' for findings, './mw off' to stop."
+    else
+        echo "OFF. Run './mw on' to start."
+    fi
+    ;;
+report)
+    if ! is_on; then echo "miner-watch is off. Run './mw on' first."; exit 1; fi
+    save_report
+    ;;
+off)
+    if ! is_on; then echo "Already off."; exit 0; fi
+    launchctl bootout "system/$LABEL" 2>/dev/null
+    accton 2>/dev/null                 # no argument = process accounting off
+    echo "Final report:"
+    echo
+    save_report
+    rm -f "$PLIST"
+    rm -rf "$DIR"
+    echo "miner-watch is OFF. Nothing is left running."
+    ;;
+esac

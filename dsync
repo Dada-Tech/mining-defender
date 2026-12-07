@@ -1,11 +1,11 @@
 #!/bin/bash
-# dsync: lightweight background sampler, run every 30s by launchd.
+# dsync: takes one sample. launchd runs it every 30s while mw is on.
 # Records which processes used CPU since the last sample, whether a
 # monitoring tool (Activity Monitor, top, ...) was open at that moment,
 # and any connections to ports commonly used by crypto-mining pools.
 # Read the results with report.sh.
 
-DIR="${DSYNC_DIR:-/Library/Application Support/com.local.dsync}"
+DIR="${DSYNC_DIR:?set DSYNC_DIR (mw does this)}"
 LOG="$DIR/samples.log"
 STATE="$DIR/last.state"
 ACCT="$DIR/acct"                  # kernel process-accounting file (root only)

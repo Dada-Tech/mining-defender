@@ -1,13 +1,12 @@
 #!/bin/bash
 # Summarises what dsync recorded and flags anything that looks like a
-# hidden miner. Needs root to read the logs: run with sudo.
-if [ -z "${DSYNC_DIR:-}" ] && [ "$(id -u)" -ne 0 ]; then exec sudo "$0" "$@"; fi
-DIR="${DSYNC_DIR:-/Library/Application Support/com.local.dsync}"
+# hidden miner. Called by mw, which sets DSYNC_DIR.
+DIR="${DSYNC_DIR:?use ./mw report instead}"
 LOG="$DIR/samples.log"
 
 if [ ! -s "$LOG" ] && [ ! -s "$LOG.1" ]; then
     echo "No data yet in: $DIR"
-    echo "Is dsync installed? It needs at least a minute to collect anything."
+    echo "It needs about a minute after switching on to collect anything."
     exit 1
 fi
 
@@ -36,7 +35,7 @@ dur() { printf "%dh %02dm" $(($1 / 3600)) $(($1 % 3600 / 60)); }
 cpu() { printf "%dh%02dm" $(($1 / 3600)) $(($1 % 3600 / 60)); }
 flags=0
 
-echo "=== dsync report ==="
+echo "=== miner-watch report ==="
 if [ "${n:-0}" -eq 0 ]; then
     echo "Only one sample so far. Check back in a few minutes."
     exit 0
@@ -134,7 +133,7 @@ else
 fi
 
 echo
-echo "--- Launch items added since install ---"
+echo "--- Launch items added since monitoring started ---"
 if [ -f "$DIR/launch-baseline.txt" ]; then
     for d in /Users/*/Library/LaunchAgents /Library/LaunchAgents /Library/LaunchDaemons; do
         for f in "$d"/*; do [ -e "$f" ] && echo "$f"; done
@@ -152,7 +151,7 @@ if [ -f "$DIR/launch-baseline.txt" ]; then
         echo "  (New items are often legit updaters; check any you don't recognise.)"
     fi
 else
-    echo "No baseline (install.sh was not used)."
+    echo "No baseline."
 fi
 
 echo

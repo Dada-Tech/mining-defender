@@ -3,8 +3,9 @@
 Catches hidden crypto-miners on macOS, including ones that drop to 0% CPU
 when you open Activity Monitor.
 
-It runs in the background as a root LaunchDaemon (`com.local.dsync`) and
-records evidence a miner can't easily undo:
+You switch it on, let it watch in the background, and switch it off when
+you're done. While it's on, it records evidence that a miner can't easily
+undo:
 
 - **CPU used per process every 30 seconds**, plus whether a monitoring app
   (Activity Monitor, top, htop, iStat Menus, …) was open at the time. A process
@@ -15,20 +16,23 @@ records evidence a miner can't easily undo:
 - **Connections to common mining-pool ports** (3333, 4444, 5555, 14444, …).
 - **Processes in odd places**: temp folders, `/Users/Shared`, hidden folders,
   or executables that have been deleted from disk.
-- **Launch items added since install**: LaunchAgents and LaunchDaemons.
+- **Launch items added while it was on**: LaunchAgents and LaunchDaemons.
 
 ## Usage
 
 ```bash
-./install.sh          # asks for your password; starts sampling every 30s
+./mw on       # start; asks for your password. Keeps running across restarts.
+./mw status   # on or off, and since when
+./mw report   # findings so far; keeps running
+./mw off      # final report, then stops and removes everything
 ```
 
-Use your Mac normally for a day. A few times, open Activity Monitor for 2–3
-minutes so the report can compare "watched" with "unwatched".
+Leave it on for at least a day if you can. Use the Mac normally and leave it
+idle for stretches, because some miners only start when you're away. A few
+times, open Activity Monitor for 2–3 minutes so the report can compare
+"watched" with "unwatched".
 
-```bash
-sudo "/Library/Application Support/com.local.dsync/report.sh"
-```
+Reports are printed and also saved to `results/`, which git ignores.
 
 Flags in the report:
 
@@ -36,35 +40,31 @@ Flags in the report:
 - `??` means review it; it's often normal, e.g. compilers in the
   exited-process list.
 
-After editing the scripts here, run `./install.sh` again to update the
-installed copy.
+## How it works
 
-### Uninstall
-
-```bash
-sudo "/Library/Application Support/com.local.dsync/uninstall.sh"
-```
-
-This stops the daemon, turns process accounting off, and deletes the logs.
-
-## Files
+`./mw on` copies `dsync` and `report.sh` to
+`/Library/Application Support/com.local.minerwatch/`, owned by root and
+writable only by root, and loads a LaunchDaemon
+(`/Library/LaunchDaemons/com.local.minerwatch.plist`) that runs `dsync` as
+root every 30 seconds. `./mw off` unloads it, turns process accounting off,
+and deletes both. If you edit the scripts, switch off and on again to pick
+up the changes.
 
 | File | What it does |
 |---|---|
-| `dsync` | The sampler that launchd runs every 30 seconds. |
-| `install.sh` | Copies the scripts to `/Library/Application Support/com.local.dsync/` (owned by root and editable only by root) and loads the LaunchDaemon. |
-| `report.sh` | Reads the logs and prints the findings. |
-| `uninstall.sh` | Removes everything `install.sh` created. |
+| `mw` | The on/off/status/report switch. |
+| `dsync` | Takes one sample. Run by launchd while monitoring is on. |
+| `report.sh` | Reads the collected data and prints the findings. |
 
 Logs are capped at 50 MB each, with one old copy kept.
 
-## Testing without installing
+## Testing without root
 
-`dsync` and `report.sh` honour `DSYNC_DIR`, so you can try them as a normal
-user. Accounting needs root, so it is skipped.
+`dsync` and `report.sh` work as a normal user when `DSYNC_DIR` is set.
+Accounting is skipped in that case.
 
 ```bash
-export DSYNC_DIR=/tmp/dsync-test
+export DSYNC_DIR=/tmp/mw-test
 ./dsync; sleep 30; ./dsync
 ./report.sh
 ```
