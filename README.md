@@ -35,7 +35,7 @@ idle for stretches, because some miners only start when you're away. A few
 times, open Activity Monitor for 2–3 minutes so the report can compare
 "watched" with "unwatched".
 
-Reports are printed and also saved to `results/`, which git ignores.
+The terminal shows just the verdict. The full report is saved to `results/report-<date>_<time>.txt` (git-ignored).
 
 Flags in the report:
 

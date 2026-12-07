@@ -71,11 +71,12 @@ EOF
 save_report() {
     local owner="${SUDO_USER:-$(id -un)}" out
     mkdir -p "$SRC/results"
-    out="$SRC/results/report-$(date +%Y%m%d-%H%M).txt"
-    DSYNC_DIR="$DIR" "$DIR/report.sh" | tee "$out"
+    out="$SRC/results/report-$(date +%Y-%m-%d_%H-%M-%S).txt"
+    DSYNC_DIR="$DIR" "$DIR/report.sh" > "$out" 2>&1
     chown -R "$owner" "$SRC/results" 2>/dev/null
-    echo
-    echo "Saved to: $out"
+    # Full report goes to the file; the terminal only gets the verdict.
+    tail -1 "$out"
+    echo "Full report: $out"
 }
 
 case "$cmd" in
@@ -117,8 +118,6 @@ off)
     if ! is_on; then echo "Already off."; exit 0; fi
     launchctl bootout "system/$LABEL" 2>/dev/null
     accton 2>/dev/null                 # no argument = process accounting off
-    echo "Final report:"
-    echo
     save_report
     rm -f "$PLIST"
     rm -rf "$DIR"

@@ -158,5 +158,5 @@ echo
 if [ "$flags" -eq 0 ]; then
     echo "Result: nothing suspicious found."
 else
-    echo "Result: $flags item(s) flagged with !! above. Worth a closer look."
+    echo "Result: $flags item(s) flagged. Look for !! in the full report."
 fi
