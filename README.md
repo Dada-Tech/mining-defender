@@ -29,7 +29,15 @@ undo:
   work (`stratum+tcp://`, `RandomX`, `cryptonight`, `--donate-level`, …).
   Running processes' command lines are checked for pool addresses and miner
   options; only the matched term is reported, never the full command line.
-- **Connections to common mining-pool ports** (3333, 4444, 5555, 14444, …).
+- **Connections to mining pools**: to common pool ports (3333, 4444, 5555,
+  14444, …), or to the addresses of well-known pools (supportxmr, nanopool,
+  2miners, MoneroOcean, c3pool, …), looked up every 10 minutes. This catches
+  miners that use port 443 to look like normal HTTPS. Pools behind Cloudflare
+  are skipped, because their addresses are shared with ordinary websites.
+- **One connection held open for hours by a CPU-heavy program**: a miner
+  keeps a single connection to its pool for as long as it runs. Every
+  connection's lifetime is tracked; programs holding one open for an hour or
+  more while using 10+ minutes of CPU are listed for review.
 - **Processes in odd places**: temp folders, `/Users/Shared`, hidden folders,
   or executables that have been deleted from disk.
 - **Launch items added while it was on**: LaunchAgents and LaunchDaemons.
@@ -40,6 +48,7 @@ undo:
 ./start.sh    # start; asks for your password. Keeps running across restarts.
 ./status.sh   # on or off, and since when
 ./report.sh   # findings so far; keeps running
+./mw update   # load edited scripts without losing the data collected so far
 ./stop.sh     # final report, then stops and removes everything
 ```
 
@@ -66,8 +75,9 @@ Flags in the report:
 writable only by root, and loads a LaunchDaemon
 (`/Library/LaunchDaemons/com.local.minerwatch.plist`) that runs `dsync` as
 root every 30 seconds. `./mw off` unloads it, turns process accounting off,
-and deletes both. If you edit the scripts, switch off and on again to pick
-up the changes.
+and deletes both. If you edit the scripts, run `./mw update` to pick up
+the changes without losing data. (Switching off and on also works, but
+starts over.)
 
 | File | What it does |
 |---|---|

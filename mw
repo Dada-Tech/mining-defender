@@ -4,6 +4,7 @@
 #   ./mw on       start monitoring (runs every 30s, survives restarts)
 #   ./mw status   is it on, and since when
 #   ./mw report   show findings so far (keeps running)
+#   ./mw update   load edited scripts, keeping the data collected so far
 #   ./mw off      final report, then stop and remove everything
 set -uo pipefail
 
@@ -13,12 +14,12 @@ PLIST="/Library/LaunchDaemons/$LABEL.plist"
 SRC="$(cd "$(dirname "$0")" && pwd)"
 INTERVAL=30
 
-usage() { sed -n '2,7p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+usage() { sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 is_on() { [ -f "$PLIST" ]; }
 
 cmd="${1:-status}"
 case "$cmd" in
-    on|off|report) ;;
+    on|off|report|update) ;;
     status) ;;
     *) usage ;;
 esac
@@ -28,7 +29,7 @@ if [ "$(id -u)" -ne 0 ]; then
     case "$cmd" in
         on)     if is_on; then echo "Already on."; exit 0; fi ;;
         off)    if ! is_on; then echo "Already off."; exit 0; fi ;;
-        report) if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi ;;
+        report|update) if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi ;;
     esac
     [ "$cmd" = status ] || exec sudo "$0" "$@"
 fi
@@ -109,6 +110,12 @@ status)
     else
         echo "OFF. Run ./start.sh to start."
     fi
+    ;;
+update)
+    if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi
+    # launchd starts a fresh copy every 30s, so replacing the files is enough.
+    install -o root -g wheel -m 755 "$SRC/lib/dsync" "$SRC/lib/report.sh" "$DIR/"
+    echo "Updated. Data collected so far is kept."
     ;;
 report)
     if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi

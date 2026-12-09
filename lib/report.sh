@@ -13,7 +13,12 @@ fi
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
 cat "$LOG.1" "$LOG" 2>/dev/null > "$TMP/all"
-: > "$TMP/procs"; : > "$TMP/net"; : > "$TMP/idle"; : > "$TMP/spawn"; : > "$TMP/orphans"
+# Connections still open count too: add them as if they closed just now.
+# conn.state: <pid> <local->remote> <first> <last> <path>
+if [ -f "$DIR/conn.state" ]; then
+    awk -F'\t' '{ split($2, a, "->"); printf "C\t%s\t%s\t%s\t%s\t%s\n", $4, $3, $1, $5, a[2] }' "$DIR/conn.state" >> "$TMP/all"
+fi
+: > "$TMP/procs"; : > "$TMP/net"; : > "$TMP/idle"; : > "$TMP/spawn"; : > "$TMP/orphans"; : > "$TMP/conns"
 
 awk -F'\t' -v out="$TMP" '
 $1 == "S" {
@@ -27,9 +32,14 @@ $1 == "P" {
     if ($7 != "") { sp[$6 "\t" $8] += $5; if ($7 == 1) orph[$6] += $5 }
 }
 $1 == "N" {
-    k = $5 " (pid " $4 ") -> " $6
+    k = $5 " (pid " $4 ") -> " $6 ($7 != "" ? "  [known pool: " $7 "]" : "")
     if (!(k in nf)) nf[k] = $2
     nl[k] = $2; nc[k]++
+}
+$1 == "C" {
+    h = $6; sub(/:[0-9]+$/, "", h); gsub(/[\[\]]/, "", h)
+    k = $5 "\t" h; d = $2 - $3
+    if (d > cd[k]) cd[k] = d
 }
 END {
     printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\n", n, ut, wt, first, last, it, at > (out "/meta")
@@ -41,6 +51,7 @@ END {
     for (k in sp) printf "%.0f\t%s\n", sp[k], k > (out "/spawn")
     for (p in orph) printf "%.0f\t%s\n", orph[p], p > (out "/orphans")
     for (k in nc) printf "%d\t%d\t%d\t%s\n", nc[k], nf[k], nl[k], k > (out "/net")
+    for (k in cd) printf "%d\t%s\n", cd[k], k > (out "/conns")
 }' "$TMP/all"
 
 # Kernel accounting records of every process that exited.
@@ -216,7 +227,7 @@ done < <(sort -t$'\t' -k1,1nr "$TMP/procs")
 flags=$((flags + odd))
 
 echo
-echo "--- Connections to common mining-pool ports ---"
+echo "--- Connections to mining pools (known pool addresses or common pool ports) ---"
 if [ -s "$TMP/net" ]; then
     sort -t$'\t' -k1,1nr "$TMP/net" | while IFS=$'\t' read -r c f l k; do
         printf "  !! %s\n     seen in %s samples, %s to %s\n" "$k" "$c" "$(date -r "$f" '+%d %b %H:%M')" "$(date -r "$l" '+%d %b %H:%M')"
@@ -225,6 +236,34 @@ if [ -s "$TMP/net" ]; then
     echo "  (Some legit apps use these ports too; look the remote address up before panicking.)"
 else
     echo "Nothing found."
+fi
+
+echo
+echo "--- One connection held open for hours by a CPU-heavy program ---"
+# A miner keeps a single connection to its pool open for as long as it runs,
+# and burns CPU the whole time. Needs 1h+ on one connection and 10+ min of
+# CPU. Protected system programs are left out.
+if [ ! -s "$TMP/conns" ]; then
+    echo "No connection data yet (added in a newer version: switch off and on, or run ./mw update)."
+else
+    awk -F'\t' -v sys="$SYSTEM_RE" -v procs="$TMP/procs" '
+    BEGIN { while ((getline line < procs) > 0) { split(line, f, "\t"); cpu[f[4]] = f[1] } }
+    $1 >= 3600 && $2 !~ sys && cpu[$2] >= 600 {
+        if ($1 > best[$2]) { best[$2] = $1; host[$2] = $3 }
+        n[$2]++
+    }
+    END { for (p in best) printf "%d\t%d\t%s\t%s\t%d\n", best[p], cpu[p], p, host[p], n[p] }' "$TMP/conns" \
+        | sort -t$'\t' -k1,1nr > "$TMP/longconn"
+    if [ ! -s "$TMP/longconn" ]; then
+        echo "Nothing found."
+    else
+        head -10 "$TMP/longconn" | while IFS=$'\t' read -r d c p h k; do
+            more=""; [ "$k" -gt 1 ] && more=" (and $((k - 1)) other long connection(s))"
+            printf "  ?? %s\n     %s open to %s%s, %s CPU total\n" "$p" "$(dur "$d")" "$h" "$more" "$(cpu "$c")"
+        done
+        echo "  (Browsers, sync, chat and mail apps hold connections open too. Look for a"
+        echo "   program you don't recognise, or one with no reason to be online.)"
+    fi
 fi
 
 echo

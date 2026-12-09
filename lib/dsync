@@ -90,21 +90,96 @@ END {
 }' >> "$LOG"
 mv -f "$STATE.tmp" "$STATE" 2>/dev/null
 
-# Connections to common mining-pool ports.
-# Lines written:  N <ts> <watched> <pid> <command> <remote>
+# Addresses of known mining pools, looked up every 10 minutes. Miners that
+# connect on port 443 (like normal HTTPS) still have to reach their pool,
+# so a connection to one of these addresses gives them away. Pools behind
+# Cloudflare share addresses with ordinary websites, so those are skipped,
+# and so are private addresses (DNS blockers answer with the router's).
+POOLS="pool.supportxmr.com xmr.2miners.com xmr-eu1.nanopool.org xmr-eu2.nanopool.org
+xmr-us-east1.nanopool.org xmr-us-west1.nanopool.org xmr-asia1.nanopool.org
+gulf.moneroocean.stream pool.hashvault.pro monero.herominers.com xmrpool.eu
+mine.c3pool.com auto.c3pool.org rx.unmineable.com xmr.f2pool.com
+xmr.kryptex.network monerohash.com pool.minergate.com xmr.pool.minergate.com"
+POOL_IPS="$DIR/pool-ips"
+if [ ! -s "$POOL_IPS" ] || [ $((now - $(stat -f %m "$POOL_IPS"))) -gt 600 ]; then
+    mkdir -p "$DIR/dns"
+    for d in $POOLS; do
+        # All lookups run at once, so even offline this takes ~2 seconds.
+        { dig +short +time=2 +tries=1 A "$d"; dig +short +time=2 +tries=1 AAAA "$d"; } 2>/dev/null \
+            | awk -v d="$d" '/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ || /^[0-9a-f:]+:[0-9a-f:]*$/ { print $0 "\t" d }' > "$DIR/dns/$d" &
+    done
+    wait
+    cat "$DIR"/dns/* 2>/dev/null | awk -F'\t' '
+        { split($1, o, ".") }
+        $1 ~ /^(0|10|127)\./ || $1 ~ /^192\.168\./ || (o[1] == 172 && o[2] >= 16 && o[2] <= 31) ||
+        (o[1] == 100 && o[2] >= 64 && o[2] <= 127) || (o[1] == 169 && o[2] == 254) ||
+        $1 ~ /^(::|::1|f[cd]|fe80|2606:4700:|2803:f800:|2405:b500:|2405:8100:|2a06:98c0:|2c0f:f248:)/ { next }
+        (o[1] == 104 && o[2] >= 16 && o[2] <= 31) || (o[1] == 172 && o[2] >= 64 && o[2] <= 71) ||
+        (o[1] == 162 && (o[2] == 158 || o[2] == 159)) || ($1 ~ /^(188\.114|141\.101|108\.162|190\.93|198\.41|173\.245|103\.21|103\.22|103\.31|131\.0)\./) { next }
+        { print }' > "$POOL_IPS.tmp"
+    rm -rf "$DIR/dns"
+    # Offline: keep the previous list rather than replace it with nothing.
+    if [ -s "$POOL_IPS.tmp" ] || [ ! -f "$POOL_IPS" ]; then mv -f "$POOL_IPS.tmp" "$POOL_IPS"; else rm -f "$POOL_IPS.tmp"; touch "$POOL_IPS"; fi
+fi
+
+# Every open TCP connection. Each one's first and last sighting is kept in
+# conn.state; when it closes after 10+ minutes it is logged, so the report
+# can find programs holding one connection open for hours (as a miner does
+# with its pool). Connections to pool ports or pool addresses are logged
+# every sample.
+# Lines written:  N <ts> <watched> <pid> <command> <remote> [<pool name>]
+#                 C <closed-ts> <opened-ts> <pid> <path> <remote>
 # (Running as root, lsof sees every user's processes.)
-lsof -nP -iTCP -sTCP:ESTABLISHED 2>/dev/null | awk -v now="$now" -v mon="$mon" '
+CONN="$DIR/conn.state"
+ps -axww -o pid=,comm= 2>/dev/null > "$DIR/ps.now"
+lsof -nP -iTCP -sTCP:ESTABLISHED +c 0 -F pcn 2>/dev/null | awk -v now="$now" -v mon="$mon" \
+    -v pools="$POOL_IPS" -v conn="$CONN" -v newconn="$CONN.tmp" -v psnow="$DIR/ps.now" '
 BEGIN {
+    FS = "\t"
     split("3333 3334 3357 4444 5555 5556 5588 6666 7777 8888 9999 10128 10343 14433 14444 17777 20580 45560 45700", p, " ")
     for (i in p) bad[p[i]] = 1
+    while ((getline line < pools) > 0) { split(line, f, "\t"); pool[f[1]] = f[2] }
+    close(pools)
+    while ((getline line < psnow) > 0) {
+        pid = line; sub(/^[ \t]*/, "", pid); path = pid
+        sub(/[ \t].*$/, "", pid); sub(/^[0-9]+[ \t]+/, "", path)
+        pathOf[pid] = path
+    }
+    close(psnow)
+    # conn.state: <pid> <local->remote> <first> <last> <path>
+    while ((getline line < conn) > 0) {
+        split(line, f, "\t"); k = f[1] "\t" f[2]
+        first[k] = f[3]; last[k] = f[4]; cpath[k] = f[5]
+    }
+    close(conn)
 }
-NR > 1 {
-    for (i = NF; i > 0; i--) if (index($i, "->")) break
-    if (i == 0) next
-    split($i, a, "->")
-    n = split(a[2], b, ":")
-    if (b[n] in bad) printf "N\t%d\t%d\t%s\t%s\t%s\n", now, mon, $2, $1, a[2]
+/^p/ { pid = substr($0, 2); cmd = ""; next }
+/^c/ { cmd = substr($0, 2); next }
+/^n/ {
+    name = substr($0, 2)
+    if (!index(name, "->")) next
+    split(name, a, "->"); remote = a[2]
+    n = split(remote, b, ":"); port = b[n]
+    host = remote; sub(/:[0-9]+$/, "", host); gsub(/[\[\]]/, "", host)
+    if (host ~ /^(127\.|::1$|::ffff:127\.)/) next
+    if ((port in bad) || (host in pool))
+        printf "N\t%d\t%d\t%s\t%s\t%s\t%s\n", now, mon, pid, cmd, remote, (host in pool) ? pool[host] : ""
+    k = pid "\t" name
+    if (k in seen) next
+    seen[k] = 1
+    printf "%s\t%d\t%d\t%s\n", k, ((k in first) ? first[k] : now), now, ((k in cpath) ? cpath[k] : (pid in pathOf ? pathOf[pid] : cmd)) > newconn
+}
+END {
+    printf "" > newconn
+    for (k in first) {
+        if (k in seen) continue
+        if (last[k] - first[k] < 600) continue
+        split(k, f, "\t"); split(f[2], a, "->")
+        printf "C\t%d\t%d\t%s\t%s\t%s\n", last[k], first[k], f[1], cpath[k], a[2]
+    }
 }' >> "$LOG"
+mv -f "$CONN.tmp" "$CONN" 2>/dev/null
+rm -f "$DIR/ps.now"
 
 # Keep the log from growing without limit.
 size=$(stat -f %z "$LOG" 2>/dev/null || echo 0)
