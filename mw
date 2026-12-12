@@ -1,5 +1,5 @@
 #!/bin/bash
-# miner-watch: background monitoring you switch on and off.
+# mining-defender: background monitoring you switch on and off.
 #
 #   ./mw on       start monitoring (runs every 30s, survives restarts)
 #   ./mw status   is it on, and since when
@@ -8,7 +8,7 @@
 #   ./mw off      final report, then stop and remove everything
 set -uo pipefail
 
-LABEL="com.local.minerwatch"
+LABEL="com.local.miningdefender"
 DIR="/Library/Application Support/$LABEL"
 PLIST="/Library/LaunchDaemons/$LABEL.plist"
 SRC="$(cd "$(dirname "$0")" && pwd)"
@@ -29,7 +29,7 @@ if [ "$(id -u)" -ne 0 ]; then
     case "$cmd" in
         on)     if is_on; then echo "Already on."; exit 0; fi ;;
         off)    if ! is_on; then echo "Already off."; exit 0; fi ;;
-        report|update) if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi ;;
+        report|update) if ! is_on; then echo "mining-defender is off. Run ./start.sh first."; exit 1; fi ;;
     esac
     [ "$cmd" = status ] || exec sudo "$0" "$@"
 fi
@@ -96,7 +96,7 @@ on)
         for f in "$d"/*; do [ -e "$f" ] && echo "$f"; done
     done > "$DIR/launch-baseline.txt"
     launchctl bootstrap system "$PLIST" || { rm -f "$PLIST"; echo "Failed to start."; exit 1; }
-    echo "miner-watch is ON. It samples every ${INTERVAL}s, including after restarts."
+    echo "mining-defender is ON. It samples every ${INTERVAL}s, including after restarts."
     echo
     echo "Use your Mac normally, leave it idle sometimes, and open Activity Monitor"
     echo "for 2-3 minutes a few times. Then:"
@@ -112,13 +112,13 @@ status)
     fi
     ;;
 update)
-    if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi
+    if ! is_on; then echo "mining-defender is off. Run ./start.sh first."; exit 1; fi
     # launchd starts a fresh copy every 30s, so replacing the files is enough.
     install -o root -g wheel -m 755 "$SRC/lib/dsync" "$SRC/lib/report.sh" "$DIR/"
     echo "Updated. Data collected so far is kept."
     ;;
 report)
-    if ! is_on; then echo "miner-watch is off. Run ./start.sh first."; exit 1; fi
+    if ! is_on; then echo "mining-defender is off. Run ./start.sh first."; exit 1; fi
     save_report
     ;;
 off)
@@ -128,6 +128,6 @@ off)
     save_report
     rm -f "$PLIST"
     rm -rf "$DIR"
-    echo "miner-watch is OFF. Nothing is left running."
+    echo "mining-defender is OFF. Nothing is left running."
     ;;
 esac

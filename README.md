@@ -1,4 +1,4 @@
-# miner-watch
+# mining-defender
 
 Catches hidden crypto-miners on macOS, including ones that drop to 0% CPU
 when you open Activity Monitor.
@@ -39,7 +39,11 @@ undo:
   connection's lifetime is tracked; programs holding one open for an hour or
   more while using 10+ minutes of CPU are listed for review.
 - **Processes in odd places**: temp folders, `/Users/Shared`, hidden folders,
-  or executables that have been deleted from disk.
+  or executables that have been deleted from disk. Apps that update
+  themselves while running (browsers, Electron apps) leave their old
+  version running from deleted files; these are recognised and left out.
+  An app deleted from `/Applications` while running is shown as a likely
+  uninstall rather than flagged.
 - **Launch items added while it was on**: LaunchAgents and LaunchDaemons.
 
 ## Usage
@@ -71,9 +75,9 @@ Flags in the report:
 ## How it works
 
 `./mw on` copies `dsync` and `report.sh` to
-`/Library/Application Support/com.local.minerwatch/`, owned by root and
+`/Library/Application Support/com.local.miningdefender/`, owned by root and
 writable only by root, and loads a LaunchDaemon
-(`/Library/LaunchDaemons/com.local.minerwatch.plist`) that runs `dsync` as
+(`/Library/LaunchDaemons/com.local.miningdefender.plist`) that runs `dsync` as
 root every 30 seconds. `./mw off` unloads it, turns process accounting off,
 and deletes both. If you edit the scripts, run `./mw update` to pick up
 the changes without losing data. (Switching off and on also works, but

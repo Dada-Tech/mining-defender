@@ -70,7 +70,7 @@ dur() { printf "%dh %02dm" $(($1 / 3600)) $(($1 % 3600 / 60)); }
 cpu() { printf "%dh%02dm" $(($1 / 3600)) $(($1 % 3600 / 60)); }
 flags=0
 
-echo "=== miner-watch report ==="
+echo "=== mining-defender report ==="
 if [ "${n:-0}" -eq 0 ]; then
     echo "Only one sample so far. Check back in a few minutes."
     exit 0
@@ -202,7 +202,14 @@ fi
 
 echo
 echo "--- Heavy processes in unusual places or deleted from disk ---"
-odd=0
+odd=0; updated=0; removed=0
+# Apps update themselves while running: the updater deletes the old version's
+# files, but its processes keep running until the app restarts. So a deleted
+# program counts as "updated" if a program at the same path, ignoring folder
+# names with digits in them (version folders such as 158.1.100.62), was seen
+# running from a file that still exists.
+vkey() { sed -E 's#/[^/]*[0-9][^/]*##g'; }
+cut -f4 "$TMP/procs" | while IFS= read -r p; do [ -e "$p" ] && printf '%s\n' "$p"; done | vkey | sort -u > "$TMP/livekeys"
 while IFS=$'\t' read -r t u w p; do
     [ "$t" -ge 30 ] || continue
     reason=""
@@ -212,10 +219,24 @@ while IFS=$'\t' read -r t u w p; do
         # hiding here is still caught by the behaviour checks above.)
         /Users/*/.vscode/*|/Users/*/.cursor/*|/Users/*/.nvm/*|/Users/*/.cargo/*|/Users/*/.rustup/*|\
         /Users/*/.npm/*|/Users/*/.bun/*|/Users/*/.deno/*|/Users/*/.pyenv/*|/Users/*/.rbenv/*|\
-        /Users/*/.docker/*|/Users/*/.orbstack/*|/Users/*/.claude/*) ;;
+        /Users/*/.docker/*|/Users/*/.orbstack/*|/Users/*/.claude/*|\
+        /Users/*/.cache/puppeteer/*) ;;
         */.*/*) reason="runs from a hidden folder" ;;
     esac
     if [ -z "$reason" ] && [ "${p#/}" != "$p" ] && [ ! -e "$p" ]; then
+        if grep -qxF -- "$(printf '%s\n' "$p" | vkey)" "$TMP/livekeys"; then
+            updated=$((updated + 1)); continue
+        fi
+        app="${p%%.app/*}.app"
+        case "$p" in
+            /Applications/*.app/*|/Users/*/Applications/*.app/*)
+                if [ ! -e "$app" ]; then
+                    # Not counted as a flag: almost always an uninstall.
+                    printf "  ?? %s\n     %s was deleted while this was running (uninstalled?), %s CPU total\n" \
+                        "$p" "${app##*/}" "$(cpu "$t")"
+                    removed=$((removed + 1)); continue
+                fi ;;
+        esac
         reason="executable no longer exists on disk"
     fi
     if [ -n "$reason" ]; then
@@ -223,7 +244,8 @@ while IFS=$'\t' read -r t u w p; do
         odd=$((odd + 1))
     fi
 done < <(sort -t$'\t' -k1,1nr "$TMP/procs")
-[ "$odd" -eq 0 ] && echo "Nothing found."
+[ "$odd" -eq 0 ] && [ "$removed" -eq 0 ] && echo "Nothing found."
+[ "$updated" -gt 0 ] && echo "  ($updated process(es) from apps that updated themselves while running are left out.)"
 flags=$((flags + odd))
 
 echo
